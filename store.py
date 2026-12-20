@@ -157,8 +157,8 @@ def _row_to_scoreset(botname, row):
     through instead reaches float() in _put_side on the next write.
     """
     lo, hi, aps_lo = row[0], row[1], row[5]
-    ss = structures.ScoreSet()
-    ss.Battles, ss.Var_APS, ss.LastUpload = row[2], row[3], row[4]
+    ss = structures.ScoreSet(lastUpload=row[4])
+    ss.Battles, ss.Var_APS = row[2], row[3]
     if botname == lo:
         ss.Name = hi
         ss.APS = aps_lo

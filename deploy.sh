@@ -15,7 +15,7 @@ venv/bin/python test_concurrency.py
 
 echo "== deploying to rumble.robowiki.net =="
 rsync -az --delete \
-  --exclude '.git' --exclude '__pycache__' --exclude 'venv' --exclude 'data' \
+  --exclude '.git' --exclude '__pycache__' --exclude 'venv' --exclude 'data' --exclude 'scratch' \
   ./ "$HOST:$DIR/"
 ssh "$HOST" "cd $DIR \
   && venv/bin/pip install -q -r requirements-local.txt \

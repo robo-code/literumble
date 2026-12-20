@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-import datetime
+from html import escape
 import time
 from operator import attrgetter
 
@@ -101,7 +101,7 @@ def bot_details():
             global_dict[game] = rumble
 
     if bot is None:
-        return "ERROR. name/game combination does not exist: " + name + "/" + game
+        return Response("ERROR. name/game combination does not exist: " + name + "/" + game, mimetype="text/plain")
 
     flagmap = global_dict.get(structures.default_flag_map)
     if flagmap is None:
@@ -126,7 +126,7 @@ def bot_details():
             try:
                 _ = b.LastUpload
             except AttributeError:
-                b.LastUpload = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                b.LastUpload = structures.now_str()
 
             package = b.Name.split(".")[0]
             if package in flagmap:
@@ -238,6 +238,7 @@ def bot_details():
     order = {v: k for k, v in _SORT_ATTRS.items()}.get(order, order)
 
     out = []
+    name, game = escape(name), escape(game)
 
     gameHref = "<a href=\"Rankings?game=" + game + extraArgs + "\">" + game + "</a>"
     gameTitle = "Bot details of <b>" + name + "</b> in " + gameHref + " vs. " + str(len(bots)) + " bots."
@@ -316,7 +317,7 @@ def bot_details():
             if rank > lim:
                 break
 
-            botName = b.Name
+            botName = escape(b.Name)
             botNameHref = "<a href=\"BotDetails?game=" + game + "&amp;name=" + botName.replace(" ", "%20") + extraArgs + "\">" + botName + " </a>"
             compareHref = "<a rel=\"nofollow\" href=\"BotCompare?game=" + game + "&amp;bota=" + name.replace(" ", "%20") + "&amp;botb=" + botName.replace(" ", "%20") + extraArgs + "\">compare</a>"
             ft = []

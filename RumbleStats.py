@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+from html import escape
 import datetime
 import time
 
@@ -33,8 +34,8 @@ def formatSecs(secs):
 
 
 def timeSince(timestring):
-    t = datetime.datetime.strptime(timestring, "%Y-%m-%d %H:%M:%S")
-    secs = (datetime.datetime.now() - t).total_seconds()
+    t = datetime.datetime.strptime(timestring, structures.TIME_FMT)
+    secs = (structures.utcnow() - t).total_seconds()
     return formatSecs(secs)
 
 
@@ -61,7 +62,7 @@ def rumble_stats():
         tqs_r = tq.fetch_statistics_async()
         out = []
         out.append(structures.header("Statistics", structures.home_link("LiteRumble", dark) + " Statistics", dark))
-        out.append("\nStats generated: " + datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " UTC")
+        out.append("\nStats generated: " + structures.now_str() + " UTC")
         out.append("\nAllowed Robocode versions: " + ", ".join(structures.allowed_clients) + "\n<br><br>\n")
         q = structures.Rumble.all()
         rumbles = [[], [], []]
@@ -97,7 +98,7 @@ def rumble_stats():
             out.append("<th>" + cat + "</th>\n<th>Participants</th>\n<th>Total Uploads</th>\n<th>Last Upload</th></tr>")
 
             for i, r in enumerate(rumbs):
-                game = r.Name
+                game = escape(r.Name)
                 gameHref = "<a href=\"Rankings?game=" + game + extraArgs + "\" ><b>" + game + "</b></a>"
 
                 lastTimeSince = timeSince(r.LastUpload) + " ago"
@@ -108,8 +109,8 @@ def rumble_stats():
                     uploaders = {}
 
                 uv = list(uploaders.values())
-                cutoff = datetime.datetime.now() - datetime.timedelta(31)
-                uv = [u for u in uv if datetime.datetime.strptime(u.latest, "%Y-%m-%d %H:%M:%S") > cutoff]
+                cutoff = structures.utcnow() - datetime.timedelta(31)
+                uv = [u for u in uv if datetime.datetime.strptime(u.latest, structures.TIME_FMT) > cutoff]
                 uv.sort(key=lambda u: u.latest, reverse=True)
                 for j, u in enumerate(uv):
                     out.append("\n<tr><td></td><td>")
@@ -117,7 +118,7 @@ def rumble_stats():
                     if name == "Put_Your_Name_Here":
                         name = "Anonymous"
 
-                    out.append(name)
+                    out.append(escape(name))
                     out.append("</td><td>")
                     out.append(str(u.total))
                     out.append("</td><td>")

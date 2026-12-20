@@ -1,5 +1,4 @@
 #!/usr/bin/env python
-import datetime
 import json
 import logging
 import math
@@ -82,7 +81,7 @@ def handle_queued_results():
 
     scores = store.load_scores(rumble)
 
-    nowStr = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    nowStr = structures.now_str()
     for i in [0, 1]:
         name = bd[i][0]
         bots[i] = scores.get(name, None)
@@ -115,10 +114,10 @@ def handle_queued_results():
 
     battleTimeStr = results.get("time", None)
     if battleTimeStr is not None:
-        battleTime = datetime.datetime.utcfromtimestamp(int(battleTimeStr) / 1e3)
-        lastUploadStr = battleTime.strftime("%Y-%m-%d %H:%M:%S")
+        battleTime = structures.utc_from_ms(battleTimeStr)
+        lastUploadStr = battleTime.strftime(structures.TIME_FMT)
     else:
-        lastUploadStr = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        lastUploadStr = nowStr
 
     for b, pairings in zip(bots, pairingsarray):
         if len(pairings) > 0:
@@ -176,7 +175,7 @@ def handle_queued_results():
 
     aBattles = apair.Battles
 
-    maxPerPair = 10000 // len(bots)
+    maxPerPair = structures.rolling_battle_cap
     if aBattles > maxPerPair:
         aBattles = maxPerPair
 
@@ -280,7 +279,7 @@ def handle_queued_results():
         uploader.latest = apair.LastUpload
         uploader.total += 1
     except KeyError:
-        uploader = structures.User(name=uploaderName)
+        uploader = structures.User(name=uploaderName, latest=apair.LastUpload)
         uploaders[uploaderName] = uploader
     game.Uploaders = zlib.compress(pickle.dumps(uploaders, -1), 1)
 

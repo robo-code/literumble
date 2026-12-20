@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+from html import escape
 import time
 
 from flask import request
@@ -56,7 +57,7 @@ def rumble_select():
             out.append("\n<th colspan=\"3\">" + cat + "</th>\n<th>Participants</th>\n</tr>")
 
             for i, r in enumerate(rumbs):
-                game = r.Name
+                game = escape(r.Name)
                 gameHref = "<a href=\"Rankings?game=" + game + extraArgs + "\" >" + game + "</a>"
                 topHref = "<a href=\"Rankings?game=" + game + "&amp;limit=50" + extraArgs + "\" >top 50</a>"
                 mapHref = "<a href=\"ClusterMap?game=" + game + extraArgs + "\" >map</a>"

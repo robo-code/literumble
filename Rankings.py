@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 import time
+from html import escape
 from operator import attrgetter
 
 from flask import Response, request
@@ -143,6 +144,7 @@ def rankings():
     elif order == "APS_CI":
         order = "APS CI"
     out = []
+    game = escape(game)
 
     gameTitle = structures.home_link("LITERUMBLE", dark) + " RANKINGS - " + game.upper() + " WITH " + str(len(bots)) + " BOTS"
     out.append(structures.header(game, gameTitle, dark))
@@ -179,7 +181,7 @@ def rankings():
         if rank > lim:
             break
 
-        botName = bot.Name
+        botName = escape(bot.Name)
         bnh = []
         bnh.append("<a href=\"BotDetails?game=")
         bnh.append(game)

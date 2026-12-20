@@ -1,9 +1,10 @@
 #!/usr/bin/env python
-import json
+from html import escape
 import warnings
 
 import numpy
 from flask import request
+from jinja2.utils import htmlsafe_json_dumps
 
 import store
 import structures
@@ -128,9 +129,10 @@ def cluster_map():
     points = sorted(([n, xy[0], xy[1], float(aps[n])]
                      for n, xy in cmap.items() if n in aps), key=lambda p: p[3])
 
-    title = (structures.home_link("LITERUMBLE", dark) + " CLUSTER MAP - <a href=\"Rankings?game=" + game
-             + extraArgs.replace("&", "&amp;") + "\">" + game.upper() + "</a> WITH " + str(len(points)) + " BOTS")
-    out = [structures.header(game + " cluster map", title, dark)]
+    h = escape(game)
+    title = (structures.home_link("LITERUMBLE", dark) + " CLUSTER MAP - <a href=\"Rankings?game=" + h
+             + extraArgs.replace("&", "&amp;") + "\">" + h.upper() + "</a> WITH " + str(len(points)) + " BOTS")
+    out = [structures.header(h + " cluster map", title, dark)]
     if not points:
         out.append("No cluster map yet; it is computed by the batch rankings.</body></html>")
         return "".join(out)
@@ -149,8 +151,8 @@ and t-SNE then arranges this network in 2D, keeping linked bots close together.<
 <div id="tip" style="position:fixed;padding:1px 4px;font-size:12px;pointer-events:none;display:none"></div>
 <script>
 (function() {
-  var P = """ + json.dumps(points).replace("</", "<\\/") + """;
-  var game = """ + json.dumps(game).replace("</", "<\\/") + """, extra = '""" + extraArgs + """';
+  var P = """ + htmlsafe_json_dumps(points) + """;
+  var game = """ + htmlsafe_json_dumps(game) + """, extra = '""" + extraArgs + """';
   var PL = ['#0d0887','#47039f','#7301a8','#9c179e','#bd3786','#d8576b','#ed7953','#fb9f3a','#fdca26','#f0f921'];
   var canvas = document.getElementById('map'), ctx = canvas.getContext('2d'), tip = document.getElementById('tip');
   var dark = document.body.classList.contains('dark');

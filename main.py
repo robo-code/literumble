@@ -1,8 +1,9 @@
 import os
+from functools import wraps
 import urllib.error
 import urllib.request
 
-from flask import Flask, abort, redirect, request
+from flask import Flask, Response, abort, redirect, request
 from flask_compress import Compress
 from google.appengine.api import wrap_wsgi_app
 
@@ -19,7 +20,12 @@ import RumbleStats
 import UploadedResults
 from auth import require_admin, require_cron, require_task
 
+class PlainResponse(Response):
+    default_mimetype = "text/plain"
+
+
 app = Flask(__name__)
+app.response_class = PlainResponse
 app.wsgi_app = wrap_wsgi_app(app.wsgi_app)
 
 Compress(app)
@@ -77,13 +83,22 @@ def block_scrapers():
         abort(410)
 
 
-app.add_url_rule("/", view_func=RumbleSelect.rumble_select, methods=["GET"])
-app.add_url_rule("/RumbleSelect", view_func=RumbleSelect.rumble_select, methods=["GET"])
-app.add_url_rule("/Rankings", view_func=Rankings.rankings, methods=["GET"])
+def html(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        rv = fn(*args, **kwargs)
+        return rv if isinstance(rv, Response) else Response(rv, mimetype="text/html")
+    return wrapper
+
+
+rumble_select = html(RumbleSelect.rumble_select)
+app.add_url_rule("/", view_func=rumble_select, methods=["GET"])
+app.add_url_rule("/RumbleSelect", view_func=rumble_select, methods=["GET"])
+app.add_url_rule("/Rankings", view_func=html(Rankings.rankings), methods=["GET"])
 app.add_url_rule("/RatingsFile", view_func=RatingsFile.ratings_file, methods=["GET"])
-app.add_url_rule("/BotDetails", view_func=BotDetails.bot_details, methods=["GET"])
-app.add_url_rule("/ClusterMap", view_func=ClusterMap.cluster_map, methods=["GET"])
-app.add_url_rule("/RumbleStats", view_func=RumbleStats.rumble_stats, methods=["GET"])
+app.add_url_rule("/BotDetails", view_func=html(BotDetails.bot_details), methods=["GET"])
+app.add_url_rule("/ClusterMap", view_func=html(ClusterMap.cluster_map), methods=["GET"])
+app.add_url_rule("/RumbleStats", view_func=html(RumbleStats.rumble_stats), methods=["GET"])
 app.add_url_rule("/UploadedResults", view_func=UploadedResults.uploaded_results, methods=["POST"])
 app.add_url_rule("/UploadedResultsBatch", view_func=UploadedResults.uploaded_results_batch, methods=["POST"])
 
@@ -100,7 +115,7 @@ app.add_url_rule(
 app.add_url_rule(
     "/RemoveOldParticipant",
     view_func=RemoveOldParticipant.remove_old_participant,
-    methods=["GET", "POST"],
+    methods=["POST"],
 )
 app.add_url_rule(
     "/QueueBatchRankings",

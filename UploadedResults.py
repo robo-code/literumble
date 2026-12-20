@@ -67,6 +67,12 @@ def _pop_priority_battle(rumble):
 
 def _queue_result(results):
     """Queues one result. Returns (accepted, message, priority battle or None)."""
+    bad = [k for k in ("game", "fname", "sname", "user")
+           if structures.unsafe_name(results.get(k, ""))]
+    if bad:
+        logging.info("Unsafe characters in " + ",".join(bad) + ", discarding")
+        return False, "OK. ERROR: illegal characters in " + ", ".join(bad) + ", battle discarded.", None
+
     client = results.get("client", "ERROR")
     version = results.get("version", "ERROR")
     rumble = results.get("game", None)
@@ -77,12 +83,12 @@ def _queue_result(results):
         bota_name = bota.split(" ")[0].split(".")[-1]
         botb_name = botb.split(" ")[0].split(".")[-1]
 
-    now = datetime.datetime.now()
+    now = structures.utcnow()
     battleTimeStr = results.get("time", None)
     if battleTimeStr is None:
         logging.info("No timestamp, discarding " + bota_name + " vs " + botb_name)
         return False, "OK. ERROR: your uploaded data has no timestamp! Please update your RoboRumble client.", None
-    battleTime = datetime.datetime.utcfromtimestamp(int(battleTimeStr) / 1e3)
+    battleTime = structures.utc_from_ms(battleTimeStr)
     logging.info("Uploaded battle run at " + str(battleTime))
     if battleTime < now - datetime.timedelta(1):
         logging.info("Old data uploaded, discarding " + bota_name + " vs " + botb_name + " fought at " + str(battleTime))

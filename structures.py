@@ -76,14 +76,37 @@ allowed_versions = ["1"]
 
 global_dict = {}
 
+_UNSAFE_CHARS = set('<>"\'&\\`')
+
+
+def unsafe_name(s):
+    """True if s holds markup, quote or control characters (a trailing newline is allowed)."""
+    s = s.rstrip("\r\n")
+    return any(c in _UNSAFE_CHARS or ord(c) < 32 or ord(c) == 127 for c in s)
+
+
+TIME_FMT = "%Y-%m-%d %H:%M:%S"
+
+
+def utcnow():
+    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+
+
+def now_str():
+    return utcnow().strftime(TIME_FMT)
+
+
+def utc_from_ms(ms):
+    return datetime.datetime.fromtimestamp(int(ms) / 1e3, datetime.timezone.utc).replace(tzinfo=None)
+
 class ScoreSet:
-    def __init__ (self, name = "", aps = 0.0, min_aps = 100.0, survival = 0.0, battles = 0, lastUpload = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")):
+    def __init__ (self, name = "", aps = 0.0, min_aps = 100.0, survival = 0.0, battles = 0, lastUpload = None):
         self.Name = name
         self.APS = aps
         self.Min_APS = min_aps
         self.Survival = survival
         self.Battles = battles
-        self.LastUpload = lastUpload
+        self.LastUpload = lastUpload or now_str()
         self.KNNPBI = 0
         self.NPP = -1
         self.Alive = True
@@ -118,10 +141,10 @@ class LiteBot:
 #    LastUpload = db.DateTimeProperty(indexed = False)
 #    TotalUploads = db.IntegerProperty(indexed = False)
 class User:
-    def __init__(self,name,total=1,latest=datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")):
+    def __init__(self,name,total=1,latest=None):
         self.name = name
         self.total = total
-        self.latest = latest
+        self.latest = latest or now_str()
 
 class Rumble(db.Model):
     #NRFTM = db.StringProperty() --> key_name
@@ -429,6 +452,8 @@ country_lookup = {
 
 
 def _selfcheck():
+    assert utc_from_ms(86400000) == datetime.datetime(1970, 1, 2)
+    assert unsafe_name('a<b') and unsafe_name('a\tb') and not unsafe_name('pkg.Bot 1.0a\n')
     class S: pass
     def s(b, v):
         x = S(); x.Battles = b; x.Var_APS = v; return x

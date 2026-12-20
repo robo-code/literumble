@@ -21,10 +21,7 @@ def rreplace(s, old, new, occurrence):
 
 
 def remove_old_participant():
-    if request.method == "POST":
-        raw = request.get_data(as_text=True)
-    else:
-        raw = request.query_string.decode('utf-8')
+    raw = request.get_data(as_text=True)
 
     parts = raw.split("&")
     requests = {}

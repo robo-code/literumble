@@ -175,8 +175,8 @@ def main():
         return {p["name"] for p in d["pairingsList"]}
     paired_before = "Delta 1.0" in alpha_opps()
     # WHEN it is removed
-    removal = client.get(
-        "/RemoveOldParticipant?version=1&game=%s&name=Delta_1.0" % GAME
+    removal = client.post(
+        "/RemoveOldParticipant", data="version=1&game=%s&name=Delta_1.0&dummy=NA\n" % GAME
     ).get_data(as_text=True)
     present_after = any(b["name"] == "Delta 1.0"
                         for b in get_json("/Rankings?game=%s&api=1" % GAME))
@@ -426,6 +426,42 @@ def main():
     upload("Alpha", "Bravo", 61, 39, game="HiddenRumble", settings=both)
     background.drain()
     assert battles("HiddenRumble") == 2, battles("HiddenRumble")
+
+    # === Scenario: markup in an uploaded name is refused ===
+    # GIVEN a battle whose bot name carries a script tag
+    # WHEN it is uploaded
+    evil = "x.Evil<script>alert(1)</script> 1.0"
+    r = client.post("/UploadedResults", data=make_battle(evil, "Bravo", 60, 40, game="EvilRumble"))
+    background.drain()
+    # THEN it is rejected as plain text and no rumble is created
+    assert "illegal characters in fname" in r.get_data(as_text=True), r.get_data(as_text=True)
+    assert r.mimetype == "text/plain", r.mimetype
+    assert structures.Rumble.get_by_key_name("EvilRumble") is None
+
+    # === Scenario: names already stored with markup are escaped on every page ===
+    # GIVEN markup in rumble, bot and uploader names that got past the upload check
+    raw_game = "Evil<i>Rumble</i>"
+    real_check, structures.unsafe_name = structures.unsafe_name, lambda s: False
+    try:
+        client.post("/UploadedResults", data=make_battle(evil, "Bravo", 60, 40, game=raw_game)
+                    .replace("user=tester", "user=<b>u</b>"))
+        background.drain()
+    finally:
+        structures.unsafe_name = real_check
+    background.tick("/QueueHourlyBatchRankings")
+    background.drain()
+    # WHEN each HTML page is rendered
+    # THEN no raw tag from the data reaches it
+    for path in ["/Rankings?game=" + raw_game, "/BotDetails?game=%s&name=Bravo" % raw_game,
+                 "/BotDetails?game=%s&name=x.Evil<script>alert(1)</script>%%201.0" % raw_game,
+                 "/RumbleStats?regen=1", "/", "/ClusterMap?game=" + raw_game]:
+        html = client.get(path).get_data(as_text=True)
+        for tag in ("<script>alert", "<i>Rumble", "<b>u</b>"):
+            assert tag not in html, (path, tag)
+
+    # === Scenario: a GET cannot retire a bot ===
+    r = client.get("/RemoveOldParticipant?version=1&game=%s&name=Alpha" % GAME)
+    assert r.status_code == 405, r.status_code
     logging.disable(logging.NOTSET)
 
     print("test_e2e OK")
