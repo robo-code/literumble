@@ -142,6 +142,8 @@ def uploaded_results_batch():
     the OK or ERROR message /UploadedResults gives for it (without the time it
     took), or ``OK. ERROR: the result could not be read.``, and each priority
     battle on a line of its own, ``[BotA,BotB]``, as /UploadedResults sends it.
+    The username reminder comes once after the numbered lines, and the last
+    line is ``<count> results handled in <time>ms``.
     """
     starttime = time.time()
     lines = [line.strip() for line in request.get_data(as_text=True).splitlines()]
