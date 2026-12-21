@@ -22,6 +22,7 @@ import wsgi_local  # noqa: E402  (imports gae_shim first, starts background thre
 import background   # noqa: E402
 import store        # noqa: E402
 import structures   # noqa: E402
+import UploadedResults  # noqa: E402
 from google.appengine.api import taskqueue  # noqa: E402  (the shim)
 
 app = wsgi_local.app
@@ -303,17 +304,41 @@ def main():
     # THEN it counts
     assert battles(GAME) == before + 1, battles(GAME)
 
+    # === Scenario: a single upload from a client without a username ===
+    # GIVEN a result from the default user
+    default_user = make_battle("Alpha", "Bravo", 60, 40).replace("user=tester", "user=Put_Your_Name_Here")
+    # WHEN it is uploaded on its own
+    lines = client.post("/UploadedResults", data=default_user).get_data(as_text=True).splitlines()
+    background.drain()
+    # THEN the answer reminds the user, on a line of its own
+    assert any(line.startswith("OK. Alpha vs Bravo added to queue in ") for line in lines), lines
+    assert "Please set your username in /robocode/roborumble/{rumblename}.txt!" in lines, lines
+
+    # === Scenario: a single upload of an old result ===
+    # GIVEN a result fought two days ago
+    before = battles(GAME)
+    # WHEN it is uploaded on its own
+    body = client.post("/UploadedResults", data=make_battle(
+        "Alpha", "Bravo", 60, 40, when=time.time() - 2 * 86400)).get_data(as_text=True)
+    background.drain()
+    # THEN it is refused, and does not count
+    assert body == "OK. ERROR: your uploaded data is more than 24 hours old!", body
+    assert battles(GAME) == before, battles(GAME)
+
     # === Scenario: several results in one batch upload ===
     # GIVEN a priority battle waiting for this rumble
     before = battles(GAME)
     structures.global_dict[GAME + "|queue"].append("[Alpha,Charlie]\n")
     old = make_battle("Alpha", "Bravo", 60, 40, when=time.time() - 2 * 86400)
     unreadable = make_battle("Alpha", "Bravo", 60, 40).replace("time=", "time=x")
-    # WHEN two good results, an old one, an unreadable one and a blank line
+    overflowing = make_battle("Alpha", "Bravo", 60, 40).replace("time=", "time=" + "9" * 400)
+    # WHEN two good results, an old one, two unreadable ones and a blank line
     # arrive in one request, the last line ending as the client ends it
     body = "\n".join([make_battle("Alpha", "Bravo", 60, 40), old, "",
-                      unreadable, make_battle("Alpha", "Bravo", 61, 39)]) + "\r\n"
+                      unreadable, make_battle("Alpha", "Bravo", 61, 39), overflowing]) + "\r\n"
+    logging.disable(logging.ERROR)  # each unreadable result logs an expected error
     r = client.post("/UploadedResultsBatch", data=body)
+    logging.disable(logging.NOTSET)
     lines = r.get_data(as_text=True).splitlines()
     background.drain()
     # THEN each result gets a numbered answer, and the good ones count
@@ -322,6 +347,7 @@ def main():
     assert "2: OK. ERROR: your uploaded data is more than 24 hours old!" in lines, lines
     assert "3: OK. ERROR: the result could not be read." in lines, lines
     assert "4: OK. Alpha vs Bravo added to queue" in lines, lines
+    assert "5: OK. ERROR: the result could not be read." in lines, lines
     assert battles(GAME) == before + 2, battles(GAME)
     # AND the priority battle is on a line of its own, as /UploadedResults sends it
     assert "[Alpha,Charlie]" in lines, lines
@@ -337,13 +363,27 @@ def main():
     # THEN the notice comes once
     assert sum("Please set your username" in line for line in lines) == 1, lines
 
+    # === Scenario: a batch of the largest allowed size ===
+    # GIVEN the battles so far
+    before = battles(GAME)
+    # WHEN as many results as allowed arrive in one request
+    r = client.post("/UploadedResultsBatch", data="\n".join(
+        [make_battle("Alpha", "Bravo", 60, 40)] * UploadedResults.MAX_BATCH_SIZE))
+    lines = r.get_data(as_text=True).splitlines()
+    background.drain()
+    # THEN all of them count
+    assert r.status_code == 200, (r.status_code, lines)
+    assert sum("added to queue" in line for line in lines) == UploadedResults.MAX_BATCH_SIZE, lines
+    assert "%d: OK. Alpha vs Bravo added to queue" % UploadedResults.MAX_BATCH_SIZE in lines, lines
+    assert battles(GAME) == before + UploadedResults.MAX_BATCH_SIZE, battles(GAME)
+
     # === Scenario: an empty or too large batch is refused ===
     # GIVEN the battles so far
     before = battles(GAME)
     # WHEN an empty batch and one result too many arrive
     empty = client.post("/UploadedResultsBatch", data="\n")
     too_many = client.post("/UploadedResultsBatch", data="\n".join(
-        [make_battle("Alpha", "Bravo", 60, 40)] * 101))
+        [make_battle("Alpha", "Bravo", 60, 40)] * (UploadedResults.MAX_BATCH_SIZE + 1)))
     background.drain()
     # THEN both are refused, and nothing counts
     assert empty.status_code == 400, empty.status_code

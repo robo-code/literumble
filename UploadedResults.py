@@ -139,8 +139,9 @@ def uploaded_results_batch():
     """Several results in one request, one per line, each in the /UploadedResults format.
 
     The answer has a line ``<n>: <message>`` for the n-th result (from 1), with
-    the message /UploadedResults gives for it, and each priority battle on a
-    line of its own, ``[BotA,BotB]``, as /UploadedResults sends it.
+    the OK or ERROR message /UploadedResults gives for it (without the time it
+    took), or ``OK. ERROR: the result could not be read.``, and each priority
+    battle on a line of its own, ``[BotA,BotB]``, as /UploadedResults sends it.
     """
     starttime = time.time()
     lines = [line.strip() for line in request.get_data(as_text=True).splitlines()]
@@ -156,8 +157,8 @@ def uploaded_results_batch():
         results = _parse(line)
         try:
             accepted, message, prio_string = _queue_result(results)
-        except ValueError:
-            logging.info("Unreadable result in batch: " + line)
+        except Exception:  # noqa: BLE001  one bad line must not fail the others
+            logging.exception("Unreadable result %d in batch: %s", n, line)
             accepted, message, prio_string = False, "OK. ERROR: the result could not be read.", None
         if prio_string:
             out.append(prio_string.strip() + "\n")
