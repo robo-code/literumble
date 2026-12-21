@@ -12,41 +12,23 @@ from google.appengine.runtime import apiproxy_errors
 import structures
 from structures import global_dict
 
+# The most results one /UploadedResultsBatch request may carry.
+MAX_BATCH_SIZE = 100
 
-def uploaded_results():
-    starttime = time.time()
-    out = []
+DEFAULT_USER_NOTICE = "Please set your username in /robocode/roborumble/{rumblename}.txt!"
 
-    post_body = request.get_data(as_text=True)
 
-    sections = post_body.split('&')
+def _parse(line):
+    """The fields of one result in the client's ``key=value&key=value`` format."""
     results = {}
-    for pair in sections:
+    for pair in line.split('&'):
         ab = pair.split('=')
         if ab is not None and len(ab) == 2:
             results[ab[0]] = ab[1]
+    return results
 
-    client = results.get("client", "ERROR")
-    version = results.get("version", "ERROR")
-    rumble = results.get("game", None)
-    bota = results.get("fname", None)
-    botb = results.get("sname", None)
-    bota_name = botb_name = ""
-    if bota and botb:
-        bota_name = bota.split(" ")[0].split(".")[-1]
-        botb_name = botb.split(" ")[0].split(".")[-1]
 
-    now = datetime.datetime.now()
-    battleTimeStr = results.get("time", None)
-    if battleTimeStr is None:
-        logging.info("No timestamp, discarding " + bota_name + " vs " + botb_name)
-        return "OK. ERROR: your uploaded data has no timestamp! Please update your RoboRumble client."
-    battleTime = datetime.datetime.utcfromtimestamp(int(battleTimeStr) / 1e3)
-    logging.info("Uploaded battle run at " + str(battleTime))
-    if battleTime < now - datetime.timedelta(1):
-        logging.info("Old data uploaded, discarding " + bota_name + " vs " + botb_name + " fought at " + str(battleTime))
-        return "OK. ERROR: your uploaded data is more than 24 hours old!"
-
+def _uploads_allowed(now):
     uploads_allowed = global_dict.get("uploads allowed", None)
     uploads_allowed_expired = global_dict.get("uploads allowed check time", None)
     if uploads_allowed is None or uploads_allowed_expired is None or now > uploads_allowed_expired:
@@ -63,9 +45,52 @@ def uploaded_results():
         uploads_allowed = backlog < 5
         global_dict["uploads allowed"] = uploads_allowed
         global_dict["uploads allowed check time"] = now + datetime.timedelta(1. / (24 * 60))
-    if not uploads_allowed:
+    return uploads_allowed
+
+
+def _pop_priority_battle(rumble):
+    """The next battle the server wants run in this rumble, or None."""
+    rq_name = rumble + "|queue"
+    try:
+        rumble_queue = global_dict[rq_name]
+    except KeyError:
+        logging.info("No queue for rumble " + rumble + ", adding one!")
+        global_dict[rq_name] = deque()
+        return None
+    try:
+        prio_string = rumble_queue.pop()
+    except IndexError:
+        return None
+    logging.info("sending back priority battle: " + prio_string + ", " + rumble)
+    return prio_string
+
+
+def _queue_result(results):
+    """Queues one result. Returns (accepted, message, priority battle or None)."""
+    client = results.get("client", "ERROR")
+    version = results.get("version", "ERROR")
+    rumble = results.get("game", None)
+    bota = results.get("fname", None)
+    botb = results.get("sname", None)
+    bota_name = botb_name = ""
+    if bota and botb:
+        bota_name = bota.split(" ")[0].split(".")[-1]
+        botb_name = botb.split(" ")[0].split(".")[-1]
+
+    now = datetime.datetime.now()
+    battleTimeStr = results.get("time", None)
+    if battleTimeStr is None:
+        logging.info("No timestamp, discarding " + bota_name + " vs " + botb_name)
+        return False, "OK. ERROR: your uploaded data has no timestamp! Please update your RoboRumble client.", None
+    battleTime = datetime.datetime.utcfromtimestamp(int(battleTimeStr) / 1e3)
+    logging.info("Uploaded battle run at " + str(battleTime))
+    if battleTime < now - datetime.timedelta(1):
+        logging.info("Old data uploaded, discarding " + bota_name + " vs " + botb_name + " fought at " + str(battleTime))
+        return False, "OK. ERROR: your uploaded data is more than 24 hours old!", None
+
+    if not _uploads_allowed(now):
         logging.info("Queue full, discarding " + bota_name + " vs " + botb_name)
-        return "OK. Queue full," + bota_name + " vs " + botb_name + " discarded."
+        return False, "OK. Queue full," + bota_name + " vs " + botb_name + " discarded.", None
 
     if (version in structures.allowed_versions
             and client in structures.allowed_clients
@@ -77,31 +102,69 @@ def uploaded_results():
             logging.info("adding " + bota_name + " vs " + botb_name)
         except apiproxy_errors.OverQuotaError:
             logging.info("discarding " + bota_name + " vs " + botb_name + " via error")
-            return "OK. Queue full," + bota_name + " vs " + botb_name + " discarded."
+            return False, "OK. Queue full," + bota_name + " vs " + botb_name + " discarded.", None
         except taskqueue.Error:
-            return "OK. Task queue error," + bota_name + " vs " + botb_name + " discarded."
+            return False, "OK. Task queue error," + bota_name + " vs " + botb_name + " discarded.", None
 
-        rq_name = rumble + "|queue"
-        try:
-            rumble_queue = global_dict[rq_name]
-            try:
-                prio_string = rumble_queue.pop()
-                logging.info("sending back priority battle: " + prio_string + ", " + rumble)
-                out.append(prio_string)
-            except IndexError:
-                prio_string = None
-        except KeyError:
-            logging.info("No queue for rumble " + rumble + ", adding one!")
-            global_dict[rq_name] = deque()
-
-        out.append("OK. " + bota_name + " vs " + botb_name + " added to queue")
-
-        elapsed = time.time() - starttime
-        out.append(" in " + str(int(round(elapsed * 1000))) + "ms")
-        if results.get("user") == "Put_Your_Name_Here":
-            out.append("\nPlease set your username in /robocode/roborumble/{rumblename}.txt!")
-
-        return "".join(out)
+        prio_string = _pop_priority_battle(rumble)
+        return True, "OK. " + bota_name + " vs " + botb_name + " added to queue", prio_string
 
     logging.info("version: " + client)
-    return "OK. CLIENT NOT SUPPORTED. Use one of: " + str(structures.allowed_clients) + ", not " + client
+    return False, "OK. CLIENT NOT SUPPORTED. Use one of: " + str(structures.allowed_clients) + ", not " + client, None
+
+
+def _elapsed_ms(starttime):
+    return str(int(round((time.time() - starttime) * 1000)))
+
+
+def uploaded_results():
+    starttime = time.time()
+    results = _parse(request.get_data(as_text=True))
+
+    accepted, message, prio_string = _queue_result(results)
+    if not accepted:
+        return message
+
+    out = []
+    if prio_string:
+        out.append(prio_string)
+    out.append(message)
+    out.append(" in " + _elapsed_ms(starttime) + "ms")
+    if results.get("user") == "Put_Your_Name_Here":
+        out.append("\n" + DEFAULT_USER_NOTICE)
+    return "".join(out)
+
+
+def uploaded_results_batch():
+    """Several results in one request, one per line, each in the /UploadedResults format.
+
+    The answer has a line ``<n>: <message>`` for the n-th result (from 1), with
+    the message /UploadedResults gives for it, and each priority battle on a
+    line of its own, ``[BotA,BotB]``, as /UploadedResults sends it.
+    """
+    starttime = time.time()
+    lines = [line.strip() for line in request.get_data(as_text=True).splitlines()]
+    lines = [line for line in lines if line]
+    if not lines:
+        return "ERROR: no results in the request", 400
+    if len(lines) > MAX_BATCH_SIZE:
+        return ("ERROR: %d results in one request, at most %d are allowed" % (len(lines), MAX_BATCH_SIZE)), 413
+
+    out = []
+    default_user = False
+    for n, line in enumerate(lines, 1):
+        results = _parse(line)
+        try:
+            accepted, message, prio_string = _queue_result(results)
+        except ValueError:
+            logging.info("Unreadable result in batch: " + line)
+            accepted, message, prio_string = False, "OK. ERROR: the result could not be read.", None
+        if prio_string:
+            out.append(prio_string.strip() + "\n")
+        out.append("%d: %s\n" % (n, message.replace("\n", " ")))
+        if accepted and results.get("user") == "Put_Your_Name_Here":
+            default_user = True
+    if default_user:
+        out.append(DEFAULT_USER_NOTICE + "\n")
+    out.append("%d results handled in %sms\n" % (len(lines), _elapsed_ms(starttime)))
+    return "".join(out)

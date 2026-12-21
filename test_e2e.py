@@ -30,8 +30,8 @@ client = app.test_client()
 GAME = "TestRumble"
 
 
-def make_battle(fname, sname, fscore, sscore, game=GAME, settings=""):
-    """A minimal valid /UploadedResults body (a 1v1 battle, A-vs-B)."""
+def make_battle(fname, sname, fscore, sscore, game=GAME, settings="", when=None):
+    """A minimal valid /UploadedResults body (a 1v1 battle, A-vs-B), fought at `when` (default now)."""
     fields = {
         "client": "1.13.0", "version": "1", "game": game,
         "rounds": "35", "field": "1000x1000", "melee": "NO", "teams": "NO",
@@ -40,7 +40,7 @@ def make_battle(fname, sname, fscore, sscore, game=GAME, settings=""):
         "fbulletd": str(fscore // 2), "sbulletd": str(sscore // 2),
         "fsurvival": "35" if fscore >= sscore else "0",
         "ssurvival": "0" if fscore >= sscore else "35",
-        "user": "tester", "time": str(int(time.time() * 1000)),
+        "user": "tester", "time": str(int((time.time() if when is None else when) * 1000)),
     }
     return "&".join("%s=%s" % kv for kv in fields.items()) + settings
 
@@ -302,6 +302,54 @@ def main():
     background.drain()
     # THEN it counts
     assert battles(GAME) == before + 1, battles(GAME)
+
+    # === Scenario: several results in one batch upload ===
+    # GIVEN a priority battle waiting for this rumble
+    before = battles(GAME)
+    structures.global_dict[GAME + "|queue"].append("[Alpha,Charlie]\n")
+    old = make_battle("Alpha", "Bravo", 60, 40, when=time.time() - 2 * 86400)
+    unreadable = make_battle("Alpha", "Bravo", 60, 40).replace("time=", "time=x")
+    # WHEN two good results, an old one, an unreadable one and a blank line
+    # arrive in one request, the last line ending as the client ends it
+    body = "\n".join([make_battle("Alpha", "Bravo", 60, 40), old, "",
+                      unreadable, make_battle("Alpha", "Bravo", 61, 39)]) + "\r\n"
+    r = client.post("/UploadedResultsBatch", data=body)
+    lines = r.get_data(as_text=True).splitlines()
+    background.drain()
+    # THEN each result gets a numbered answer, and the good ones count
+    assert r.status_code == 200, (r.status_code, lines)
+    assert "1: OK. Alpha vs Bravo added to queue" in lines, lines
+    assert "2: OK. ERROR: your uploaded data is more than 24 hours old!" in lines, lines
+    assert "3: OK. ERROR: the result could not be read." in lines, lines
+    assert "4: OK. Alpha vs Bravo added to queue" in lines, lines
+    assert battles(GAME) == before + 2, battles(GAME)
+    # AND the priority battle is on a line of its own, as /UploadedResults sends it
+    assert "[Alpha,Charlie]" in lines, lines
+    # AND the username notice comes only for the default user
+    assert not any("Please set your username" in line for line in lines), lines
+
+    # === Scenario: a batch from a client without a username ===
+    # GIVEN two results from the default user
+    default = [make_battle("Alpha", "Bravo", 60, 40).replace("user=tester", "user=Put_Your_Name_Here")] * 2
+    # WHEN they arrive in one request
+    lines = client.post("/UploadedResultsBatch", data="\n".join(default)).get_data(as_text=True).splitlines()
+    background.drain()
+    # THEN the notice comes once
+    assert sum("Please set your username" in line for line in lines) == 1, lines
+
+    # === Scenario: an empty or too large batch is refused ===
+    # GIVEN the battles so far
+    before = battles(GAME)
+    # WHEN an empty batch and one result too many arrive
+    empty = client.post("/UploadedResultsBatch", data="\n")
+    too_many = client.post("/UploadedResultsBatch", data="\n".join(
+        [make_battle("Alpha", "Bravo", 60, 40)] * 101))
+    background.drain()
+    # THEN both are refused, and nothing counts
+    assert empty.status_code == 400, empty.status_code
+    assert too_many.status_code == 413, too_many.status_code
+    assert "OK" not in too_many.get_data(as_text=True), too_many.get_data(as_text=True)
+    assert battles(GAME) == before, battles(GAME)
 
     # The rejected uploads below log an expected config-mismatch error each.
     logging.disable(logging.ERROR)

@@ -29,7 +29,7 @@ Compress(app)
 # POST uploads can't follow a 302 (Java HttpURLConnection won't redirect POST),
 # so those paths are proxied through to the new host instead.
 _REDIRECT_TO = os.environ.get("REDIRECT_TO")
-_PROXY_PATHS = {"/UploadedResults", "/RemoveOldParticipant"}
+_PROXY_PATHS = {"/UploadedResults", "/UploadedResultsBatch", "/RemoveOldParticipant"}
 
 
 @app.before_request
@@ -85,6 +85,7 @@ app.add_url_rule("/BotDetails", view_func=BotDetails.bot_details, methods=["GET"
 app.add_url_rule("/ClusterMap", view_func=ClusterMap.cluster_map, methods=["GET"])
 app.add_url_rule("/RumbleStats", view_func=RumbleStats.rumble_stats, methods=["GET"])
 app.add_url_rule("/UploadedResults", view_func=UploadedResults.uploaded_results, methods=["POST"])
+app.add_url_rule("/UploadedResultsBatch", view_func=UploadedResults.uploaded_results_batch, methods=["POST"])
 
 app.add_url_rule(
     "/FetchParseFlags",
