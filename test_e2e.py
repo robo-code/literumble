@@ -30,6 +30,14 @@ client = app.test_client()
 
 GAME = "TestRumble"
 
+# Each battle gets its own time, as the server discards a result it has already queued
+_last_time_ms = [0]
+
+
+def battle_time_ms():
+    _last_time_ms[0] = max(_last_time_ms[0] + 1, int(time.time() * 1000))
+    return _last_time_ms[0]
+
 
 def make_battle(fname, sname, fscore, sscore, game=GAME, settings="", when=None):
     """A minimal valid /UploadedResults body (a 1v1 battle, A-vs-B), fought at `when` (default now)."""
@@ -41,7 +49,7 @@ def make_battle(fname, sname, fscore, sscore, game=GAME, settings="", when=None)
         "fbulletd": str(fscore // 2), "sbulletd": str(sscore // 2),
         "fsurvival": "35" if fscore >= sscore else "0",
         "ssurvival": "0" if fscore >= sscore else "35",
-        "user": "tester", "time": str(int((time.time() if when is None else when) * 1000)),
+        "user": "tester", "time": str(battle_time_ms() if when is None else int(when * 1000)),
     }
     return "&".join("%s=%s" % kv for kv in fields.items()) + settings
 
@@ -356,7 +364,8 @@ def main():
 
     # === Scenario: a batch from a client without a username ===
     # GIVEN two results from the default user
-    default = [make_battle("Alpha", "Bravo", 60, 40).replace("user=tester", "user=Put_Your_Name_Here")] * 2
+    default = [make_battle("Alpha", "Bravo", 60, 40).replace("user=tester", "user=Put_Your_Name_Here")
+               for _ in range(2)]
     # WHEN they arrive in one request
     lines = client.post("/UploadedResultsBatch", data="\n".join(default)).get_data(as_text=True).splitlines()
     background.drain()
@@ -368,7 +377,7 @@ def main():
     before = battles(GAME)
     # WHEN as many results as allowed arrive in one request
     r = client.post("/UploadedResultsBatch", data="\n".join(
-        [make_battle("Alpha", "Bravo", 60, 40)] * UploadedResults.MAX_BATCH_SIZE))
+        [make_battle("Alpha", "Bravo", 60, 40) for _ in range(UploadedResults.MAX_BATCH_SIZE)]))
     lines = r.get_data(as_text=True).splitlines()
     background.drain()
     # THEN all of them count
@@ -377,13 +386,61 @@ def main():
     assert "%d: OK. Alpha vs Bravo added to queue" % UploadedResults.MAX_BATCH_SIZE in lines, lines
     assert battles(GAME) == before + UploadedResults.MAX_BATCH_SIZE, battles(GAME)
 
+    # === Scenario: a result uploaded again is not counted twice ===
+    # GIVEN a result that has been uploaded on its own, as the client sends it
+    before = battles(GAME)
+    again = make_battle("Alpha", "Bravo", 60, 40)
+    upload_body = again + "\r\n"
+    first = client.post("/UploadedResults", data=upload_body).get_data(as_text=True)
+    # WHEN the same result is uploaded again on its own, and in a batch
+    second = client.post("/UploadedResults", data=upload_body).get_data(as_text=True)
+    lines = client.post("/UploadedResultsBatch", data=again).get_data(as_text=True).splitlines()
+    background.drain()
+    # THEN only the first counts, and the others are answered as discarded with OK
+    assert "added to queue" in first, first
+    assert second == "OK. Duplicate battle discarded.", second
+    assert "1: OK. Duplicate battle discarded." in lines, lines
+    assert battles(GAME) == before + 1, battles(GAME)
+
+    # === Scenario: the same battle counts once in each competition ===
+    # GIVEN a battle uploaded to this rumble
+    other = "OtherRumble"
+    # WHEN the same battle is uploaded to another rumble
+    lines = client.post("/UploadedResultsBatch", data=again.replace("game=" + GAME, "game=" + other)
+                        ).get_data(as_text=True).splitlines()
+    background.drain()
+    # THEN it counts there too
+    assert "1: OK. Alpha vs Bravo added to queue" in lines, lines
+    assert battles(other) == 1, battles(other)
+
+    # === Scenario: a result that could not be queued can be uploaded again ===
+    # GIVEN the queue refuses a result
+    before = battles(GAME)
+    refused = make_battle("Alpha", "Bravo", 60, 40)
+    real_add = taskqueue.add
+
+    def failing_add(*args, **kwargs):
+        raise taskqueue.Error("queue failed")
+    taskqueue.add = failing_add
+    try:
+        failed = client.post("/UploadedResults", data=refused).get_data(as_text=True)
+    finally:
+        taskqueue.add = real_add
+    # WHEN it is uploaded again
+    retried = client.post("/UploadedResults", data=refused).get_data(as_text=True)
+    background.drain()
+    # THEN it is taken the second time
+    assert "Task queue error" in failed, failed
+    assert "added to queue" in retried, retried
+    assert battles(GAME) == before + 1, battles(GAME)
+
     # === Scenario: an empty or too large batch is refused ===
     # GIVEN the battles so far
     before = battles(GAME)
     # WHEN an empty batch and one result too many arrive
     empty = client.post("/UploadedResultsBatch", data="\n")
     too_many = client.post("/UploadedResultsBatch", data="\n".join(
-        [make_battle("Alpha", "Bravo", 60, 40)] * (UploadedResults.MAX_BATCH_SIZE + 1)))
+        [make_battle("Alpha", "Bravo", 60, 40) for _ in range(UploadedResults.MAX_BATCH_SIZE + 1)]))
     background.drain()
     # THEN both are refused, and nothing counts
     assert empty.status_code == 400, empty.status_code
