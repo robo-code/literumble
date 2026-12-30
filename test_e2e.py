@@ -434,6 +434,33 @@ def main():
     assert "added to queue" in retried, retried
     assert battles(GAME) == before + 1, battles(GAME)
 
+    # === Scenario: a batch that fails on the server can be sent again ===
+    # GIVEN the queue fails unexpectedly on the second result of a batch
+    before = battles(GAME)
+    batch = "\n".join(make_battle("Alpha", "Bravo", 60, 40) for _ in range(2))
+    calls = []
+
+    def add_failing_second(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("unexpected")
+        return real_add(*args, **kwargs)
+    taskqueue.add = add_failing_second
+    logging.disable(logging.ERROR)  # the failed request logs an expected error
+    try:
+        failed = client.post("/UploadedResultsBatch", data=batch)
+    finally:
+        taskqueue.add = real_add
+        logging.disable(logging.NOTSET)
+    # WHEN the client sends the whole batch again
+    lines = client.post("/UploadedResultsBatch", data=batch).get_data(as_text=True).splitlines()
+    background.drain()
+    # THEN the request failed, so the client kept the results, and each counts once
+    assert failed.status_code == 500, failed.status_code
+    assert "1: OK. Duplicate battle discarded." in lines, lines
+    assert "2: OK. Alpha vs Bravo added to queue" in lines, lines
+    assert battles(GAME) == before + 2, battles(GAME)
+
     # === Scenario: an empty or too large batch is refused ===
     # GIVEN the battles so far
     before = battles(GAME)

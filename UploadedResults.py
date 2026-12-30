@@ -153,6 +153,9 @@ def _queue_result(results):
         except taskqueue.Error:
             _release(key)
             return False, "OK. Task queue error," + bota_name + " vs " + botb_name + " discarded.", None
+        except BaseException:
+            _release(key)
+            raise
 
         prio_string = _pop_priority_battle(rumble)
         return True, "OK. " + bota_name + " vs " + botb_name + " added to queue", prio_string
@@ -207,7 +210,10 @@ def uploaded_results_batch():
         results = _parse(line)
         try:
             accepted, message, prio_string = _queue_result(results)
-        except Exception:  # noqa: BLE001  one bad line must not fail the others
+        except (ValueError, OverflowError, OSError):
+            # A value that cannot be read, e.g. the time, which will not change if the line is sent again.
+            # Other errors fail the request, so the client keeps the results and sends them again, where
+            # the results queued before the error are discarded as repeated.
             logging.exception("Unreadable result %d in batch: %s", n, line)
             accepted, message, prio_string = False, "OK. ERROR: the result could not be read.", None
         if prio_string:
