@@ -4,6 +4,7 @@ couple of battles, drain the queue, tick the crons, and assert the pages show
 the right data via the ``api=1`` JSON. Run: ``python test_e2e.py`` (exit != 0 on
 failure). In-process via Flask's test client -- no sockets, no sleeping.
 """
+import itertools
 import json
 import logging
 import os
@@ -20,6 +21,7 @@ os.environ["LITERUMBLE_DB"] = _tmp.name
 
 import wsgi_local  # noqa: E402  (imports gae_shim first, starts background threads)
 import background   # noqa: E402
+import HandleQueuedResults  # noqa: E402
 import store        # noqa: E402
 import structures   # noqa: E402
 import UploadedResults  # noqa: E402
@@ -30,13 +32,8 @@ client = app.test_client()
 
 GAME = "TestRumble"
 
-# Each battle gets its own time, as the server discards a result it has already queued
-_last_time_ms = [0]
-
-
-def battle_time_ms():
-    _last_time_ms[0] = max(_last_time_ms[0] + 1, int(time.time() * 1000))
-    return _last_time_ms[0]
+# Each battle gets its own time, as the server counts the very same battle only once
+battle_times_ms = itertools.count(int(time.time() * 1000))
 
 
 def make_battle(fname, sname, fscore, sscore, game=GAME, settings="", when=None):
@@ -49,7 +46,7 @@ def make_battle(fname, sname, fscore, sscore, game=GAME, settings="", when=None)
         "fbulletd": str(fscore // 2), "sbulletd": str(sscore // 2),
         "fsurvival": "35" if fscore >= sscore else "0",
         "ssurvival": "0" if fscore >= sscore else "35",
-        "user": "tester", "time": str(battle_time_ms() if when is None else int(when * 1000)),
+        "user": "tester", "time": str(next(battle_times_ms) if when is None else int(when * 1000)),
     }
     return "&".join("%s=%s" % kv for kv in fields.items()) + settings
 
@@ -386,80 +383,59 @@ def main():
     assert "%d: OK. Alpha vs Bravo added to queue" % UploadedResults.MAX_BATCH_SIZE in lines, lines
     assert battles(GAME) == before + UploadedResults.MAX_BATCH_SIZE, battles(GAME)
 
-    # === Scenario: a result uploaded again is not counted twice ===
-    # GIVEN a result that has been uploaded on its own, as the client sends it
+    # === Scenario: a battle uploaded again is not counted twice ===
+    # GIVEN a battle that has been uploaded on its own, as the client sends it
     before = battles(GAME)
     again = make_battle("Alpha", "Bravo", 60, 40)
-    upload_body = again + "\r\n"
-    first = client.post("/UploadedResults", data=upload_body).get_data(as_text=True)
-    # WHEN the same result is uploaded again on its own, and in a batch
-    second = client.post("/UploadedResults", data=upload_body).get_data(as_text=True)
-    lines = client.post("/UploadedResultsBatch", data=again).get_data(as_text=True).splitlines()
+    client.post("/UploadedResults", data=again + "\r\n")
+    # WHEN the same battle is uploaded again on its own, and twice in a batch with a new battle
+    client.post("/UploadedResults", data=again + "\r\n")
+    client.post("/UploadedResultsBatch", data="\n".join([again, again, make_battle("Alpha", "Bravo", 60, 40)]))
     background.drain()
-    # THEN only the first counts, and the others are answered as discarded with OK
-    assert "added to queue" in first, first
-    assert second == "OK. Duplicate battle discarded.", second
-    assert "1: OK. Duplicate battle discarded." in lines, lines
-    assert battles(GAME) == before + 1, battles(GAME)
+    # THEN only the first upload of it and the new battle count
+    assert battles(GAME) == before + 2, battles(GAME)
 
     # === Scenario: the same battle counts once in each competition ===
     # GIVEN a battle uploaded to this rumble
     other = "OtherRumble"
     # WHEN the same battle is uploaded to another rumble
-    lines = client.post("/UploadedResultsBatch", data=again.replace("game=" + GAME, "game=" + other)
-                        ).get_data(as_text=True).splitlines()
+    client.post("/UploadedResultsBatch", data=again.replace("game=" + GAME, "game=" + other))
     background.drain()
     # THEN it counts there too
-    assert "1: OK. Alpha vs Bravo added to queue" in lines, lines
     assert battles(other) == 1, battles(other)
 
-    # === Scenario: a result that could not be queued can be uploaded again ===
-    # GIVEN the queue refuses a result
+    # === Scenario: a battle that failed when it was handled can be uploaded again ===
+    # GIVEN the store fails on each attempt to handle a battle
     before = battles(GAME)
-    refused = make_battle("Alpha", "Bravo", 60, 40)
-    real_add = taskqueue.add
+    failing = make_battle("Alpha", "Bravo", 60, 40)
+    real_upsert = store.upsert_pair
 
-    def failing_add(*args, **kwargs):
-        raise taskqueue.Error("queue failed")
-    taskqueue.add = failing_add
+    def failing_upsert(*args, **kwargs):
+        raise RuntimeError("store failed")
+    store.upsert_pair = failing_upsert
+    logging.disable(logging.ERROR)  # the failed task logs expected errors
     try:
-        failed = client.post("/UploadedResults", data=refused).get_data(as_text=True)
+        client.post("/UploadedResults", data=failing)
+        background.drain()
     finally:
-        taskqueue.add = real_add
+        store.upsert_pair = real_upsert
+        logging.disable(logging.NOTSET)
     # WHEN it is uploaded again
-    retried = client.post("/UploadedResults", data=refused).get_data(as_text=True)
+    client.post("/UploadedResults", data=failing)
     background.drain()
-    # THEN it is taken the second time
-    assert "Task queue error" in failed, failed
-    assert "added to queue" in retried, retried
+    # THEN it counts
     assert battles(GAME) == before + 1, battles(GAME)
 
-    # === Scenario: a batch that fails on the server can be sent again ===
-    # GIVEN the queue fails unexpectedly on the second result of a batch
-    before = battles(GAME)
-    batch = "\n".join(make_battle("Alpha", "Bravo", 60, 40) for _ in range(2))
-    calls = []
-
-    def add_failing_second(*args, **kwargs):
-        calls.append(1)
-        if len(calls) == 2:
-            raise RuntimeError("unexpected")
-        return real_add(*args, **kwargs)
-    taskqueue.add = add_failing_second
-    logging.disable(logging.ERROR)  # the failed request logs an expected error
-    try:
-        failed = client.post("/UploadedResultsBatch", data=batch)
-    finally:
-        taskqueue.add = real_add
-        logging.disable(logging.NOTSET)
-    # WHEN the client sends the whole batch again
-    lines = client.post("/UploadedResultsBatch", data=batch).get_data(as_text=True).splitlines()
+    # === Scenario: battles are forgotten after a day ===
+    # GIVEN the battles counted so far
+    assert len(HandleQueuedResults._counted) > 0
+    # WHEN they were counted more than a day ago
+    for key in HandleQueuedResults._counted:
+        HandleQueuedResults._counted[key] -= HandleQueuedResults.COUNTED_KEPT_SECONDS + 1
+    upload("Alpha", "Bravo", 60, 40)
     background.drain()
-    # THEN the request failed, so the client kept the results, and each counts once
-    assert failed.status_code == 500, failed.status_code
-    assert "1: OK. Duplicate battle discarded." in lines, lines
-    assert "2: OK. Alpha vs Bravo added to queue" in lines, lines
-    assert battles(GAME) == before + 2, battles(GAME)
+    # THEN only the new battle is remembered
+    assert len(HandleQueuedResults._counted) == 1, len(HandleQueuedResults._counted)
 
     # === Scenario: an empty or too large batch is refused ===
     # GIVEN the battles so far

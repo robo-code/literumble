@@ -1,11 +1,9 @@
 #!/usr/bin/env python
 import datetime
-import hashlib
 import json
 import logging
-import threading
 import time
-from collections import OrderedDict, deque
+from collections import deque
 
 from flask import request
 from google.appengine.api import taskqueue
@@ -18,13 +16,6 @@ from structures import global_dict
 MAX_BATCH_SIZE = 100
 
 DEFAULT_USER_NOTICE = "Please set your username in /robocode/roborumble/{rumblename}.txt!"
-
-# The results queued within the last day, as results older than that are refused
-# anyway, so a result that a client uploads again is not counted twice, e.g. when
-# the answer to an upload was lost. Kept in memory, so a restart forgets them.
-_QUEUED_KEPT_SECONDS = 24 * 60 * 60
-_queued = OrderedDict()  # key of a result -> time it was queued, oldest first
-_queued_lock = threading.Lock()
 
 
 def _parse(line):
@@ -74,33 +65,6 @@ def _pop_priority_battle(rumble):
     return prio_string
 
 
-def _result_key(results):
-    """The same for a result uploaded again, also when one upload ends a value with a line break."""
-    fields = json.dumps({k: v.strip() for k, v in results.items()}, sort_keys=True)
-    return hashlib.sha1(fields.encode("utf-8")).digest()
-
-
-def _claim(key):
-    """Remembers a result about to be queued. Returns False if it was queued before."""
-    now = time.time()
-    with _queued_lock:
-        while _queued:
-            oldest_key, queued_at = next(iter(_queued.items()))
-            if queued_at > now - _QUEUED_KEPT_SECONDS:
-                break
-            del _queued[oldest_key]
-        if key in _queued:
-            return False
-        _queued[key] = now
-        return True
-
-
-def _release(key):
-    """Forgets a result that could not be queued after all, so it can be uploaded again."""
-    with _queued_lock:
-        _queued.pop(key, None)
-
-
 def _queue_result(results):
     """Queues one result. Returns (accepted, message, priority battle or None)."""
     bad = [k for k in ("game", "fname", "sname", "user")
@@ -139,23 +103,14 @@ def _queue_result(results):
             and rumble is not None
             and bota is not None
             and botb is not None):
-        key = _result_key(results)
-        if not _claim(key):
-            logging.info("Discarding repeated battle: " + bota_name + " vs " + botb_name)
-            return False, "OK. Duplicate battle discarded.", None
         try:
             taskqueue.add(url='/HandleQueuedResults', payload=json.dumps(results), headers={'X-AppEngine-FailFast': 'True'})
             logging.info("adding " + bota_name + " vs " + botb_name)
         except apiproxy_errors.OverQuotaError:
-            _release(key)
             logging.info("discarding " + bota_name + " vs " + botb_name + " via error")
             return False, "OK. Queue full," + bota_name + " vs " + botb_name + " discarded.", None
         except taskqueue.Error:
-            _release(key)
             return False, "OK. Task queue error," + bota_name + " vs " + botb_name + " discarded.", None
-        except BaseException:
-            _release(key)
-            raise
 
         prio_string = _pop_priority_battle(rumble)
         return True, "OK. " + bota_name + " vs " + botb_name + " added to queue", prio_string
@@ -210,10 +165,7 @@ def uploaded_results_batch():
         results = _parse(line)
         try:
             accepted, message, prio_string = _queue_result(results)
-        except (ValueError, OverflowError, OSError):
-            # A value that cannot be read, e.g. the time, which will not change if the line is sent again.
-            # Other errors fail the request, so the client keeps the results and sends them again, where
-            # the results queued before the error are discarded as repeated.
+        except Exception:  # noqa: BLE001  one bad line must not fail the others
             logging.exception("Unreadable result %d in batch: %s", n, line)
             accepted, message, prio_string = False, "OK. ERROR: the result could not be read.", None
         if prio_string:
