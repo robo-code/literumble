@@ -34,7 +34,7 @@ GAME = "TestRumble"
 def make_battle(fname, sname, fscore, sscore, game=GAME, settings="", when=None):
     """A minimal valid /UploadedResults body (a 1v1 battle, A-vs-B), fought at `when` (default now)."""
     fields = {
-        "client": "1.14.0", "version": "1", "game": game,
+        "client": "1.14.1", "version": "1", "game": game,
         "rounds": "35", "field": "1000x1000", "melee": "NO", "teams": "NO",
         "fname": fname, "sname": sname,
         "fscore": str(fscore), "sscore": str(sscore),
