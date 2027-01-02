@@ -4,6 +4,7 @@ couple of battles, drain the queue, tick the crons, and assert the pages show
 the right data via the ``api=1`` JSON. Run: ``python test_e2e.py`` (exit != 0 on
 failure). In-process via Flask's test client -- no sockets, no sleeping.
 """
+import itertools
 import json
 import logging
 import os
@@ -20,6 +21,7 @@ os.environ["LITERUMBLE_DB"] = _tmp.name
 
 import wsgi_local  # noqa: E402  (imports gae_shim first, starts background threads)
 import background   # noqa: E402
+import HandleQueuedResults  # noqa: E402
 import store        # noqa: E402
 import structures   # noqa: E402
 import UploadedResults  # noqa: E402
@@ -29,6 +31,9 @@ app = wsgi_local.app
 client = app.test_client()
 
 GAME = "TestRumble"
+
+# Each battle gets its own time, as the server counts the very same battle only once
+battle_times_ms = itertools.count(int(time.time() * 1000))
 
 
 def make_battle(fname, sname, fscore, sscore, game=GAME, settings="", when=None):
@@ -41,7 +46,7 @@ def make_battle(fname, sname, fscore, sscore, game=GAME, settings="", when=None)
         "fbulletd": str(fscore // 2), "sbulletd": str(sscore // 2),
         "fsurvival": "35" if fscore >= sscore else "0",
         "ssurvival": "0" if fscore >= sscore else "35",
-        "user": "tester", "time": str(int((time.time() if when is None else when) * 1000)),
+        "user": "tester", "time": str(next(battle_times_ms) if when is None else int(when * 1000)),
     }
     return "&".join("%s=%s" % kv for kv in fields.items()) + settings
 
@@ -356,7 +361,8 @@ def main():
 
     # === Scenario: a batch from a client without a username ===
     # GIVEN two results from the default user
-    default = [make_battle("Alpha", "Bravo", 60, 40).replace("user=tester", "user=Put_Your_Name_Here")] * 2
+    default = [make_battle("Alpha", "Bravo", 60, 40).replace("user=tester", "user=Put_Your_Name_Here")
+               for _ in range(2)]
     # WHEN they arrive in one request
     lines = client.post("/UploadedResultsBatch", data="\n".join(default)).get_data(as_text=True).splitlines()
     background.drain()
@@ -368,7 +374,7 @@ def main():
     before = battles(GAME)
     # WHEN as many results as allowed arrive in one request
     r = client.post("/UploadedResultsBatch", data="\n".join(
-        [make_battle("Alpha", "Bravo", 60, 40)] * UploadedResults.MAX_BATCH_SIZE))
+        [make_battle("Alpha", "Bravo", 60, 40) for _ in range(UploadedResults.MAX_BATCH_SIZE)]))
     lines = r.get_data(as_text=True).splitlines()
     background.drain()
     # THEN all of them count
@@ -377,13 +383,67 @@ def main():
     assert "%d: OK. Alpha vs Bravo added to queue" % UploadedResults.MAX_BATCH_SIZE in lines, lines
     assert battles(GAME) == before + UploadedResults.MAX_BATCH_SIZE, battles(GAME)
 
+    # === Scenario: a battle uploaded again is not counted twice ===
+    # GIVEN a battle that has been uploaded on its own, as the client sends it
+    before = battles(GAME)
+    again = make_battle("Alpha", "Bravo", 60, 40)
+    client.post("/UploadedResults", data=again + "\r\n")
+    # WHEN the same battle is uploaded again on its own, and twice in a batch with a new battle
+    client.post("/UploadedResults", data=again + "\r\n")
+    client.post("/UploadedResultsBatch", data="\n".join([again, again, make_battle("Alpha", "Bravo", 60, 40)]))
+    background.drain()
+    # THEN only the first upload of it and the new battle count
+    assert battles(GAME) == before + 2, battles(GAME)
+
+    # === Scenario: the same battle counts once in each competition ===
+    # GIVEN a battle uploaded to this rumble
+    other = "OtherRumble"
+    # WHEN the same battle is uploaded to another rumble
+    client.post("/UploadedResultsBatch", data=again.replace("game=" + GAME, "game=" + other))
+    background.drain()
+    # THEN it counts there too
+    assert battles(other) == 1, battles(other)
+
+    # === Scenario: a battle that failed when it was handled can be uploaded again ===
+    # GIVEN the store fails on each attempt to handle a battle
+    before = battles(GAME)
+    failing = make_battle("Alpha", "Bravo", 60, 40)
+    real_upsert = store.upsert_pair
+
+    def failing_upsert(*args, **kwargs):
+        raise RuntimeError("store failed")
+    store.upsert_pair = failing_upsert
+    logging.disable(logging.ERROR)  # the failed task logs expected errors
+    try:
+        client.post("/UploadedResults", data=failing)
+        background.drain()
+    finally:
+        store.upsert_pair = real_upsert
+        logging.disable(logging.NOTSET)
+    # WHEN it is uploaded again
+    client.post("/UploadedResults", data=failing)
+    background.drain()
+    # THEN it counts
+    assert battles(GAME) == before + 1, battles(GAME)
+
+    # === Scenario: battles are forgotten after a day ===
+    # GIVEN the battles counted so far
+    assert len(HandleQueuedResults._counted) > 0
+    # WHEN they were counted more than a day ago
+    for key in HandleQueuedResults._counted:
+        HandleQueuedResults._counted[key] -= HandleQueuedResults.COUNTED_KEPT_SECONDS + 1
+    upload("Alpha", "Bravo", 60, 40)
+    background.drain()
+    # THEN only the new battle is remembered
+    assert len(HandleQueuedResults._counted) == 1, len(HandleQueuedResults._counted)
+
     # === Scenario: an empty or too large batch is refused ===
     # GIVEN the battles so far
     before = battles(GAME)
     # WHEN an empty batch and one result too many arrive
     empty = client.post("/UploadedResultsBatch", data="\n")
     too_many = client.post("/UploadedResultsBatch", data="\n".join(
-        [make_battle("Alpha", "Bravo", 60, 40)] * (UploadedResults.MAX_BATCH_SIZE + 1)))
+        [make_battle("Alpha", "Bravo", 60, 40) for _ in range(UploadedResults.MAX_BATCH_SIZE + 1)]))
     background.drain()
     # THEN both are refused, and nothing counts
     assert empty.status_code == 400, empty.status_code

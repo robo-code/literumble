@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+import hashlib
 import json
 import logging
 import math
@@ -6,7 +7,7 @@ import pickle
 import random
 import time
 import zlib
-from collections import deque
+from collections import OrderedDict, deque
 
 from flask import request
 
@@ -19,6 +20,26 @@ def upload_setting(results, key):
     # with a line break, which stays on the last field.
     return results.get(key, "").strip() == "YES"
 
+# The battles counted within the last day, as a client uploads a battle again when
+# the answer to the upload was lost, and older battles are refused anyway. This needs
+# no lock, as the queue is handled by one thread. A restart forgets them.
+COUNTED_KEPT_SECONDS = 24 * 60 * 60
+_counted = OrderedDict()  # key of a battle -> time it was counted, oldest first
+
+
+def battle_key(results):
+    """The same for a battle uploaded again, also when one upload ends a value with a line break."""
+    fields = json.dumps({k: v.strip() for k, v in results.items()}, sort_keys=True)
+    return hashlib.sha256(fields.encode("utf-8")).digest()
+
+
+def is_counted(key):
+    oldest = time.time() - COUNTED_KEPT_SECONDS
+    while _counted and next(iter(_counted.values())) < oldest:
+        _counted.popitem(last=False)
+    return key in _counted
+
+
 def handle_queued_results():
     out = []
     results = json.loads(request.get_data(as_text=True))
@@ -28,6 +49,11 @@ def handle_queued_results():
     bota = results.get("fname")
     botb = results.get("sname")
     logging.debug("Bots : " + bota + " vs. " + botb)
+
+    key = battle_key(results)
+    if is_counted(key):
+        logging.info("Discarding duplicate battle: " + bota + " vs " + botb)
+        return "OK. Duplicate battle discarded."
 
     bd = [[bota, rumble], [botb, rumble]]
 
@@ -308,6 +334,7 @@ def handle_queued_results():
 
     game.put()
     global_dict[rumble] = game
+    _counted[key] = time.time()
 
     scoreVals = list(scores.values())
     maxPairs = len(scoreVals) - 1
